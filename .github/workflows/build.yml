@@ -1,0 +1,91 @@
+name: build-xray-magic
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-xray-magic
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout magic_v2ray Xray fork
+        uses: actions/checkout@v4
+        with:
+          repository: vincentng295/Xray-core
+          ref: huskydg/xhuskydg
+          path: xray
+          fetch-depth: 1
+
+      - name: Set up Go from fork go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: xray/go.mod
+          cache-dependency-path: xray/go.sum
+
+      - name: Compute release tag
+        id: meta
+        working-directory: xray
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SHA="$(git rev-parse --short=7 HEAD)"
+          go build -trimpath -ldflags "-s -w" -o "$RUNNER_TEMP/xray-probe" ./main
+          VER="$("$RUNNER_TEMP/xray-probe" version | head -1 | awk '{print $2}')"
+          if [ -z "$VER" ]; then echo "::error::Could not read Xray version" >&2; exit 1; fi
+          TAG="v${VER}-magic.${SHA}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and package linux amd64 and arm64
+        if: steps.meta.outputs.exists == 'false'
+        working-directory: xray
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          for ARCH in amd64 arm64; do
+            OUT="$RUNNER_TEMP/pkg-$ARCH"
+            mkdir -p "$OUT"
+            GOOS=linux GOARCH=$ARCH go build -trimpath -ldflags "-s -w" -o "$OUT/xray" ./main
+            chmod 755 "$OUT/xray"
+            (cd "$OUT" && zip -q -9 "$GITHUB_WORKSPACE/xray-linux-$ARCH.zip" xray)
+          done
+          sha256sum xray-linux-*.zip > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Smoke test arm64 package on amd64 host is not possible; verify zip layout
+        if: steps.meta.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          for ARCH in amd64 arm64; do
+            unzip -l "xray-linux-$ARCH.zip" | grep -q " xray$"
+          done
+
+      - name: Publish release
+        if: steps.meta.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VER: ${{ steps.meta.outputs.ver }}
+        run: |
+          set -euo pipefail
+          SHA_SHORT="${TAG##*.}"
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Xray $VER (magic_v2ray fork, $SHA_SHORT)" \
+            --notes "Xray $VER built from vincentng295/Xray-core @ huskydg/xhuskydg ($SHA_SHORT) with SNI spoof support. Built by GitHub Actions in this repo. Xray is licensed under MPL-2.0." \
+            xray-linux-amd64.zip xray-linux-arm64.zip SHA256SUMS
