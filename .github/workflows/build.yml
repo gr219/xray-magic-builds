@@ -64,15 +64,16 @@ jobs:
             chmod 755 "$OUT/xray"
             (cd "$OUT" && zip -q -9 "$GITHUB_WORKSPACE/xray-linux-$ARCH.zip" xray)
           done
+          cd "$GITHUB_WORKSPACE"
           sha256sum xray-linux-*.zip > SHA256SUMS
           cat SHA256SUMS
 
-      - name: Smoke test arm64 package on amd64 host is not possible; verify zip layout
+      - name: Verify zip layout (single entry named xray)
         if: steps.meta.outputs.exists == 'false'
         run: |
           set -euo pipefail
           for ARCH in amd64 arm64; do
-            unzip -l "xray-linux-$ARCH.zip" | grep -q " xray$"
+            unzip -Z1 "xray-linux-$ARCH.zip" | grep -qx "xray"
           done
 
       - name: Publish release
